@@ -1,0 +1,26 @@
+FROM golang:1.26-bookworm AS go-tools
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential libpcap-dev pkg-config && rm -rf /var/lib/apt/lists/*
+RUN CGO_ENABLED=1 go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest && \
+    CGO_ENABLED=1 go install github.com/projectdiscovery/dnsx/cmd/dnsx@latest && \
+    CGO_ENABLED=1 go install github.com/projectdiscovery/httpx/cmd/httpx@latest && \
+    CGO_ENABLED=1 go install github.com/projectdiscovery/urlfinder/cmd/urlfinder@latest && \
+    CGO_ENABLED=1 go install github.com/projectdiscovery/katana/cmd/katana@latest && \
+    CGO_ENABLED=1 go install github.com/projectdiscovery/naabu/v2/cmd/naabu@latest && \
+    CGO_ENABLED=1 go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
+
+FROM python:3.11-slim-bookworm
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends git nmap libpcap0.8 ca-certificates chromium && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+RUN git clone --depth 1 https://github.com/maurosoria/dirsearch.git /opt/dirsearch && \
+    pip install --no-cache-dir -r /opt/dirsearch/requirements.txt && \
+    printf '#!/bin/sh\nexec python /opt/dirsearch/dirsearch.py "$@"\n' > /usr/local/bin/dirsearch && \
+    chmod +x /usr/local/bin/dirsearch
+COPY --from=go-tools /go/bin/subfinder /go/bin/dnsx /go/bin/httpx /go/bin/urlfinder /go/bin/katana /go/bin/naabu /go/bin/nuclei /usr/local/bin/
+COPY app /app/app
+COPY wordlists /app/wordlists
+RUN useradd --create-home recon && mkdir -p /app/data/artifacts /home/recon/nuclei-templates && chown -R recon:recon /app/data /home/recon/nuclei-templates
+USER recon
+CMD ["sh", "-c", "if ! find /home/recon/nuclei-templates -name '*.yaml' -print -quit | grep -q .; then nuclei -update-templates -silent || true; fi; exec celery -A app.tasks:celery_app worker --loglevel=INFO --concurrency=2"]
